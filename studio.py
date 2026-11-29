@@ -1395,6 +1395,7 @@ def main():
         else:
             written_narr = writer.narration(**ctx, **ai) or []
     narration_by_audio = {}
+    branding_speech = {}
 
     def write_narration(placed=None):
         """The script on disk. Real times once the speech exists, order before.
@@ -1404,10 +1405,11 @@ def main():
         that is only known after synthesis. Writing a made-up time here was
         what raised KeyError: 'at' once the anchor replaced it."""
         with open(os.path.join(folder, "narration.txt"), "w") as handle:
-            handle.write("# Commentary for %s%s, written by %s (seed %d).\n"
+            handle.write("# Commentary for %s%s, %s.\n"
                          % (pretty_game(args.game),
                             ", " + args.level if args.level else "",
-                            in_use, seed))
+                             narration_attribution(written_narr, in_use, seed,
+                                                   ensemble=args.narration_writer == "ensemble")))
             if placed:
                 handle.write("# Times are where each line was actually spoken.\n\n")
                 for (at, _path) in placed:
@@ -1463,6 +1465,7 @@ def main():
                     tts.elevenlabs_mux(source, track, spoken, measured if args.overlay_videos else None, style)
                 else:
                     tts.mux(source, track, spoken)
+                branding_speech[aspect] = measured
                 print(f"  {os.path.basename(spoken)}   voice over the game, music ducked")
                 if aspect == "16x9":
                     wide = spoken
@@ -1479,7 +1482,8 @@ def main():
             target = os.path.join(folder, f"{slug}_{aspect}_branded.mp4")
             try:
                 print(f"Adding intro and outro: {os.path.basename(target)}")
-                branded.append(brand_video(source, target, cfg["branding"]))
+                branded.append(brand_video(source, target, cfg["branding"],
+                                           speech=branding_speech.get(aspect, ())))
                 if aspect == "16x9":
                     wide = target
                 else:
@@ -1547,6 +1551,7 @@ def resolve_controllers(players, human, ai, two_human, model):
 
 
 def make_ensemble_evidence(game, players, events, fps, duration, two_human=False, integration=None):
+    import math
     if duration < 15:
         raise ValueError('Ensemble narration requires at least 15 seconds of footage.')
     known = [(float(frame) / fps, str(kind), str(detail)) for frame, kind, detail in events]
@@ -1556,22 +1561,33 @@ def make_ensemble_evidence(game, players, events, fps, duration, two_human=False
             if changes:
                 known.append((event['seconds'], 'raw_integration_change', json.dumps(changes)))
     known.sort()
-    anchors = [0.6]
-    for at, _, _ in known:
-        if at >= anchors[-1] + max(18, duration / 8) and at < duration - 23:
-            anchors.append(at)
-    anchors.append(duration - 11)
+    # Plan across the whole film, independently of event frequency. Event-driven
+    # anchors previously left minute-long gaps even in six-minute recordings.
+    # A window can remain silent if its evidence cannot support useful speech.
+    closing_start = duration - min(11.0, duration * 0.35)
+    body_count = max(1, math.ceil((closing_start - 0.6) / 20.0))
+    window = (closing_start - 0.6) / body_count
+    anchors = [0.6 + index * window for index in range(body_count)] + [closing_start]
     segments = []
     for index, start in enumerate(anchors):
         end = anchors[index + 1] - 0.4 if index + 1 < len(anchors) else duration - 0.4
         past = [dict(seconds=at, kind=kind, detail=detail) for at, kind, detail in known
-                if (anchors[index - 1] if index else 0) < at <= start]
+                if (anchors[index - 1] if index else -1) < at <= start]
         observation = {'id': 'e%d' % index, 'text': 'Studio-scanned events at or before this passage.',
                        'events': past[-12:]}
         if not past:
             observation['text'] = 'No reliable action detail supplied for this passage. Do not invent gameplay.'
+        opening, closing = index == 0, index == len(anchors) - 1
+        room = end - start
+        maximum = max(8, min(46, int(room * 1.8)))
+        minimum = max(8, int(room * 1.35)) if past else 0
+        if opening or closing:
+            minimum, maximum = min(8, maximum), min(20, maximum)
         segments.append({'id': 's%d' % index, 'start': start, 'end': end,
-                         'max_words': max(8, min(45, int((end - start) * 1.8))),
+                         'min_words': min(minimum, maximum), 'max_words': maximum,
+                         'allow_silence': not (opening or closing) and (
+                             not past or all(item['kind'] == 'raw_integration_change' for item in past)),
+                         'purpose': 'opening' if opening else 'closing' if closing else 'gameplay',
                          'observations': [observation]})
     return {'game': game, 'narrator': 'Human player 1',
             'players': 'Two humans' if two_human else 'One human' if players == 1 else 'Human versus AI',
@@ -1581,8 +1597,37 @@ def make_ensemble_evidence(game, players, events, fps, duration, two_human=False
                             'Raw variable names/units are not verified meanings. Suffixes do not identify human players. Startup changes are not achievements.',
                             'Do not invent enemies, locations, attack causes, plans or an outcome.',
                             'Lack of an event is not proof that nothing happened.',
+                             'Each passage may use only its own evidence and earlier established facts, never a later event.',
+                             'A silent window is preferable to invented action or repetitive filler.',
                             'End with a generic next-video invitation, never a promised result.'],
             'segments': segments}
+
+
+def narration_attribution(lines, standard_writer, seed, ensemble=False):
+    """Credit the actual narration workflow rather than the upload-copy writer."""
+    metadata = next((line.get('writer_metadata') for line in lines
+                     if line.get('writer_metadata')), None)
+    if metadata:
+        return 'written by local ensemble %s (seed %s)' % (
+            ' -> '.join(metadata['models']), metadata['seed'])
+    if ensemble:
+        return 'local ensemble requested; no accepted script available'
+    return 'written by %s (seed %d)' % (standard_writer, seed)
+
+
+def ensemble_narration_lines(script, evidence, manifest):
+    """Carry hard slot deadlines and truthful provenance into local/paid TTS."""
+    generation = manifest.get('generation', {})
+    metadata = {'models': manifest['order'], 'seed': generation.get('seed', 42)}
+    lines = []
+    for segment, slot in zip(script['segments'], evidence['segments']):
+        if not segment['text'].strip():
+            continue
+        lines.append(dict(text=segment['text'], anchor=slot['start'], start=slot['start'],
+                          end=slot['end'], slot=slot['id'],
+                          min_words=slot.get('min_words', 0), max_words=slot['max_words'],
+                          closing=slot.get('purpose') == 'closing', writer_metadata=metadata))
+    return lines
 
 
 def generate_ensemble_narration(game, players, events, fps, duration, folder, two_human=False, replay=None):
@@ -1600,8 +1645,8 @@ def generate_ensemble_narration(game, players, events, fps, duration, folder, tw
     subprocess.run([sys.executable, str(root / 'tools/narrate_ensemble.py'),
                     '--evidence', str(path), '--out-dir', str(out / 'writers')], check=True)
     script = json.loads((out / 'writers/master.json').read_text())
-    return [dict(text=segment['text'], anchor=slot['start'], start=slot['start'], end=slot['end'],
-                 closing=False) for segment, slot in zip(script['segments'], evidence['segments'])]
+    manifest = json.loads((out / 'writers/manifest.json').read_text())
+    return ensemble_narration_lines(script, evidence, manifest)
 
 
 if __name__ == "__main__":

@@ -90,8 +90,11 @@ pipeline still writes title/upload copy and checks writer availability.
 The ensemble prompt is generic: present-tense first-person gamer commentary with
 personality, reactions and a connected story. It does not contain TMNT/Tetris rules.
 Automatic studio ensemble mode currently supports human-only sessions, full-length
-outputs, and recordings at least 15 seconds long. It uses a bounded number of speech
-passages and leaves game audio between them; it is not continuous wall-to-wall talk.
+outputs, and recordings at least 15 seconds long. The planner checks for material
+roughly every 20 seconds. Empty windows can carry game audio. Each writer works
+through the timeline in small batches. For local voice, narration.timing.json
+records measured clip durations, coverage and gaps. Inspect it alongside narration.txt
+when checking whether an episode has enough commentary.
 All three local models run sequentially. This laptop has 16 GB VRAM, so the larger
 models partially offload to CPU and can take minutes per script. Keep WSL awake.
 
@@ -206,8 +209,10 @@ continue the next chapter in a new recording.
 
 Studio uses the `branding` block in studio.json to create two additional
 `*_16x9_branded.mp4` and `*_9x16_branded.mp4` exports. These contain a logo
-opening with Intro.wav, the full finished gameplay (with narration when
-successful), and a logo closing with Outro.wav. The actual WAV durations
+bumper with Intro.wav after the opening gameplay. The default hook is six seconds.
+The bumper waits for a break in measured narration and is omitted if there is
+too little gameplay left. The full gameplay resumes and the logo closing with
+Outro.wav follows the final frame. The actual WAV durations
 control the bumpers. Game audio is retained during gameplay; it fades out
 briefly at the end before the outro starts. Clean and intermediate exports
 are retained. UPLOAD_BRIEF.md points to the branded outputs when successful.
@@ -215,6 +220,6 @@ are retained. UPLOAD_BRIEF.md points to the branded outputs when successful.
 Assets are tracked in assets/branding/RetroNESTV, so git pull brings them into
 WSL without requiring the NAS. Set branding.enabled to false to disable.
 No extra command flags are needed. branding.json records the selected sources,
-assets and intro time offset; standalone narration timestamps refer to the
+assets and timeline mapping. Standalone narration timestamps refer to the
 unbranded gameplay. The first implementation uses static centered logos with
 short fades, not character animation. Branding adds a final encoding pass.

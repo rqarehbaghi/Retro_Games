@@ -716,8 +716,33 @@ def save_spec(spec, path):
     return path
 
 
-def brand_video(source, destination, config):
-    """Wrap a finished movie in local logo/music bumpers; preserve its timeline."""
+def branding_intro_point(duration, requested=6.0, speech=(), fps=30.0):
+    """Choose a frame boundary after the opening, outside all spoken phrases.
+
+    No safe gap before the final second means no intro. Speech is measured in
+    source-video seconds, so this never guesses a phrase's length from words.
+    """
+    import math
+    if not all(math.isfinite(v) for v in (duration, requested, fps)) or fps <= 0 or requested < 0:
+        raise ValueError('Branding duration, hook seconds and frame rate must be finite and valid')
+    point = math.ceil(requested * fps) / fps
+    intervals = sorted((float(s['start']), float(s['spoken_end'])) for s in speech)
+    for start, end in intervals:
+        if not math.isfinite(start) or not math.isfinite(end) or end < start:
+            raise ValueError('Invalid measured speech interval for branding')
+        # A small pad keeps a cut away from the first/last syllable and catches
+        # adjacent phrases if a previous move landed inside the next one.
+        if start - .1 <= point < end + .1:
+            point = math.ceil((end + .1) * fps) / fps
+    return point if point < duration - 1.0 else None
+
+
+def brand_video(source, destination, config, speech=()):
+    """Show opening gameplay, then a short bumper, the rest, and an outro.
+
+    Keep every source frame in order. Inserting a bumper pauses both gameplay
+    and its mixed audio at a safe speech boundary rather than cutting a word.
+    """
     from fractions import Fraction
     root = os.path.dirname(os.path.abspath(__file__))
     assets = [os.path.join(root, config[key]) for key in ('logo', 'intro', 'outro')]
@@ -731,21 +756,42 @@ def brand_video(source, destination, config):
     video = next(s for s in info['streams'] if s['codec_type'] == 'video')
     width, height = video['width'], video['height']
     fps = str(Fraction(video['avg_frame_rate']))
-    duration = float(info['format']['duration'])
+    duration = float(video.get('duration') or info['format']['duration'])
     intro, outro = [float(probe(a)['format']['duration']) for a in assets[1:]]
+    point = branding_intro_point(duration, float(config.get('hook_seconds', 6.0)), speech, float(Fraction(fps)))
+    shown_intro = intro if point is not None else 0.0
     logo_size = int(min(width, height) * .8) // 2 * 2
     graph = [f'[1:v]scale={logo_size}:{logo_size}:force_original_aspect_ratio=decrease,'
-             f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101827,setsar=1,fps={fps},split=2[li][lo]',
-             f'[li]trim=duration={intro},setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.15[iv]',
+             f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x101827,setsar=1,fps={fps}'
+             + (',split=2[li][lo]' if point is not None else '[lo]'),
              f'[lo]trim=duration={outro},setpts=PTS-STARTPTS,fade=t=out:st={max(0,outro-.2)}:d=0.2[ov]',
-             f'[0:v]fps={fps},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[gamev]',
-             f'[2:a]aresample=48000,aformat=channel_layouts=stereo,atrim=duration={intro},asetpts=PTS-STARTPTS[ia]',
+             f'[0:v]fps={fps},setsar=1,format=yuv420p,trim=duration={duration},setpts=PTS-STARTPTS[gamev]',
              f'[3:a]aresample=48000,aformat=channel_layouts=stereo,atrim=duration={outro},asetpts=PTS-STARTPTS[oa]']
     if any(s['codec_type'] == 'audio' for s in info['streams']):
         graph.append(f'[0:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={duration},asetpts=PTS-STARTPTS,afade=t=out:st={max(0,duration-.15)}:d=0.15[ga]')
     else:
         graph.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[ga]')
-    graph.append('[iv][ia][gamev][ga][ov][oa]concat=n=3:v=1:a=1[v][a]')
+    timeline = []
+    if point is None:
+        graph.append('[gamev][ga][ov][oa]concat=n=2:v=1:a=1[v][a]')
+    else:
+        graph += [f'[li]trim=duration={intro},setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.15[iv]',
+                  f'[2:a]aresample=48000,aformat=channel_layouts=stereo,atrim=duration={intro},asetpts=PTS-STARTPTS[ia]']
+        if point > 0:
+            graph += ['[gamev]split=2[headv][tailv]', '[ga]asplit=2[heada][taila]',
+                      f'[headv]trim=end={point},setpts=PTS-STARTPTS[hv]',
+                      f'[tailv]trim=start={point},setpts=PTS-STARTPTS[tv]',
+                      f'[heada]atrim=end={point},asetpts=PTS-STARTPTS[ha]',
+                      f'[taila]atrim=start={point},asetpts=PTS-STARTPTS[ta]',
+                      '[hv][ha][iv][ia][tv][ta][ov][oa]concat=n=4:v=1:a=1[v][a]']
+            timeline.append(dict(kind='gameplay', source_start=0, source_end=point, output_start=0, output_end=point))
+        else:
+            graph.append('[iv][ia][gamev][ga][ov][oa]concat=n=3:v=1:a=1[v][a]')
+        timeline.append(dict(kind='intro', output_start=point, output_end=point + intro))
+    start = point or 0.0
+    timeline.append(dict(kind='gameplay', source_start=start, source_end=duration,
+                         output_start=start + shown_intro, output_end=duration + shown_intro))
+    timeline.append(dict(kind='outro', output_start=duration + shown_intro, output_end=duration + shown_intro + outro))
     temporary = os.path.splitext(destination)[0] + '.tmp.mp4'
     try:
         subprocess.run(['ffmpeg', '-nostdin', '-y', '-v', 'error', '-i', source,
@@ -758,5 +804,7 @@ def brand_video(source, destination, config):
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
-    return {'source': source, 'output': destination, 'intro_seconds': intro,
-            'outro_seconds': outro, 'gameplay_offset_seconds': intro, 'assets': config}
+    return {'source': source, 'output': destination, 'intro_seconds': shown_intro,
+            'intro_at_source_seconds': point, 'outro_seconds': outro,
+            'gameplay_offset_seconds': shown_intro if not point else None,
+            'timeline': timeline, 'assets': config}

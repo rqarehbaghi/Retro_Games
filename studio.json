@@ -6,6 +6,7 @@
   "watermark": "@RetroNESTV",
   "branding": {
     "enabled": true,
+    "hook_seconds": 6.0,
     "logo": "assets/branding/RetroNESTV/Main_Logo.png",
     "intro": "assets/branding/RetroNESTV/Intro.wav",
     "outro": "assets/branding/RetroNESTV/Outro.wav"

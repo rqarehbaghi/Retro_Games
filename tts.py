@@ -20,6 +20,10 @@ not use Transformers, so the media dependency does not enter the RL code path.
 """
 import os
 import subprocess
+import json
+import math
+from pathlib import Path
+import wave
 
 SAMPLE_RATE = 24000
 DEFAULT_MODEL = "chatterbox"
@@ -73,7 +77,7 @@ def validate_reference(reference):
 def speak_lines(lines, out_dir, model=None, model_name=DEFAULT_MODEL,
                 speaker=DEFAULT_SPEAKER, exaggeration=DEFAULT_EXAGGERATION,
                 cfg_weight=DEFAULT_CFG_WEIGHT, verbose=True, **_ignored):
-    """Render each narration line to its own wav. Returns [(at, path)].
+    """Render lines to (anchor, path, closing[, deadline]) tuples.
 
     Per line rather than one long read, because each line has a timestamp it
     has to land on -- a single render would drift out of sync with the run
@@ -110,7 +114,13 @@ def speak_lines(lines, out_dir, model=None, model_name=DEFAULT_MODEL,
         else:
             audio = np.asarray(wav)
         sf.write(path, np.asarray(audio).squeeze(), model.sr)
-        out.append((item.get("anchor"), path, bool(item.get("closing"))))
+        clip = (item.get("anchor"), path, bool(item.get("closing")))
+        # Ensemble passages have a real time window. Keep that deadline all
+        # the way to the measured scheduler instead of letting slow synthesis
+        # push a reaction into a later scene.
+        if item.get("end") is not None:
+            clip += (item["end"],)
+        out.append(clip)
         if verbose:
             print("    [%2d/%2d] %-18s %s"
                   % (i + 1, len(lines), os.path.basename(who) if who else "built-in",
@@ -124,13 +134,62 @@ MIN_GAP = 0.35          # breath between one line ending and the next starting
 def wav_seconds(path):
     """Actual length of a rendered line.
 
-    Read with soundfile, which this module already needs to WRITE the lines, so
-    it cannot be missing when this is called. An earlier version shelled out to
-    ffprobe and returned 0.0 when that failed -- which would have quietly
-    disabled the overlap correction rather than reporting anything."""
-    import soundfile as sf
-    info = sf.info(path)
-    return info.frames / float(info.samplerate)
+    PCM WAVs need only the standard library. Soundfile also supports float WAVs
+    produced by other backends. Measurement failure must raise, never turn a
+    missing or corrupt clip into a zero-length passage."""
+    try:
+        with wave.open(os.fspath(path), "rb") as handle:
+            return handle.getnframes() / float(handle.getframerate())
+    except wave.Error:
+        import soundfile as sf
+        info = sf.info(path)
+        return info.frames / float(info.samplerate)
+
+
+def _clip_lengths(clips):
+    lengths = {}
+    for item in clips:
+        path = item[1]
+        if path not in lengths:
+            seconds = wav_seconds(path)
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("Narration audio is empty or invalid: %s" % path)
+            lengths[path] = seconds
+    return lengths
+
+
+def _bounded_clips(clips, lengths, duration_s, min_gap):
+    """Validate measured ensemble clips without dropping or shifting a passage."""
+    placed = []
+    previous_end = None
+    previous_deadline = 0.0
+    for index, item in enumerate(clips):
+        anchor, path, closing, deadline = item
+        if anchor is None:
+            raise ValueError("A bounded narration passage needs a start time.")
+        start, end = float(anchor), float(deadline)
+        if (not math.isfinite(start) or not math.isfinite(end)
+                or start < previous_deadline or end <= start
+                or end > duration_s + 1e-6):
+            raise ValueError("Narration windows must be finite, ordered, "
+                             "non-overlapping and inside the footage.")
+        if closing and index != len(clips) - 1:
+            raise ValueError("The closing narration must be the final passage.")
+        if previous_end is not None and start < previous_end + min_gap - 1e-6:
+            raise ValueError("Narration at %.2fs leaves no breathing room after "
+                             "the previous passage. Shorten that passage; "
+                             "the recorded gameplay and speech clips are preserved."
+                             % start)
+        if start + lengths[path] > end + 1e-6:
+            raise ValueError("Narration%s at %.2fs is %.2fs long but has only %.2fs. "
+                             "Shorten that passage; no words were cut and the "
+                             "recorded gameplay and speech clips are preserved."
+                             % (" closing" if closing else "", start,
+                                lengths[path], end - start))
+        placed.append((start, path))
+        previous_end = start + lengths[path]
+        previous_deadline = end
+    return placed
 
 
 def space_clips(clips, duration_s, min_gap=MIN_GAP, verbose=True):
@@ -146,15 +205,27 @@ def space_clips(clips, duration_s, min_gap=MIN_GAP, verbose=True):
     finish before the footage does is DROPPED rather than pushed off the end.
     The closing ask is exempt: room is reserved for it up front and it is
     placed last, because it is the one line with a job beyond being funny."""
-    lengths = {}
-    for item in clips:
-        path = item[1]
-        try:
-            lengths[path] = wav_seconds(path)
-        except Exception:
-            lengths[path] = 0.0
+    if not math.isfinite(duration_s) or duration_s <= 0:
+        raise ValueError("Narration needs a finite positive video duration.")
+    if not math.isfinite(min_gap) or min_gap < 0:
+        raise ValueError("Narration breathing room must be finite and nonnegative.")
+    lengths = _clip_lengths(clips)
+    bounded = [len(item) > 3 and item[3] is not None for item in clips]
+    if any(bounded):
+        if not all(bounded):
+            raise ValueError("Do not mix bounded narration windows and flowing passages.")
+        return _bounded_clips(clips, lengths, duration_s, min_gap)
 
     closing = [c for c in clips if len(c) > 2 and c[2]]
+    if len(closing) > 1:
+        raise ValueError("Narration may have only one closing passage.")
+    if closing:
+        anchor, path = closing[0][:2]
+        earliest = float(anchor) if anchor is not None else 0.0
+        if (not math.isfinite(earliest) or earliest < 0
+                or earliest + lengths[path] > duration_s):
+            raise ValueError("Closing narration does not fit after its moment. "
+                             "Shorten the closing; no words were cut.")
     body = [c for c in clips if not (len(c) > 2 and c[2])]
     reserved = (lengths[closing[0][1]] + min_gap) if closing else 0.0
     ceiling = max(0.0, duration_s - reserved)
@@ -168,6 +239,8 @@ def space_clips(clips, duration_s, min_gap=MIN_GAP, verbose=True):
     placed, cursor, dropped, held = [], 0.6, 0, 0.0
     for item in body:
         anchor, path = item[0], item[1]
+        if anchor is not None and (not math.isfinite(anchor) or anchor < 0):
+            raise ValueError("Narration anchors must be finite and nonnegative.")
         start = cursor
         if anchor is not None and anchor > cursor:
             held += anchor - cursor
@@ -179,8 +252,8 @@ def space_clips(clips, duration_s, min_gap=MIN_GAP, verbose=True):
         cursor = start + lengths[path] + min_gap
 
     if closing:
-        path = closing[0][1]
-        start = max(cursor, duration_s - lengths[path] - 0.3)
+        anchor, path = closing[0][:2]
+        start = max(cursor, anchor or 0.0, duration_s - lengths[path] - 0.3)
         placed.append((max(0.0, min(start, duration_s - lengths[path])), path))
 
     if verbose:
@@ -191,6 +264,43 @@ def space_clips(clips, duration_s, min_gap=MIN_GAP, verbose=True):
             print("  (voice: %d line%s dropped -- the spoken script was longer "
                   "than the footage)" % (dropped, "" if dropped == 1 else "s"))
     return placed
+
+
+def timing_report(placed, duration_s, input_count=None):
+    """Report actual audio occupancy, including the leading and trailing gaps.
+
+    Clip lengths include any silence inside the generated WAV; this is a timing
+    check, not voice-activity detection or a verdict on narration quality.
+    """
+    if not math.isfinite(duration_s) or duration_s <= 0:
+        raise ValueError("Narration needs a finite positive video duration.")
+    lengths = _clip_lengths(placed)
+    cursor, audio_seconds, gaps = 0.0, 0.0, []
+    passages = []
+    for at, path in placed:
+        seconds = lengths[path]
+        end = at + seconds
+        if (not math.isfinite(at) or at < cursor - 1e-6
+                or end > duration_s + 1e-6):
+            raise ValueError("Measured narration overlaps or extends outside the video.")
+        if at > cursor:
+            gaps.append({"start": round(cursor, 3), "end": round(at, 3),
+                         "seconds": round(at - cursor, 3)})
+        passages.append({"start": round(at, 3), "end": round(end, 3),
+                         "audio_seconds": round(seconds, 3), "audio": os.fspath(path)})
+        audio_seconds += seconds
+        cursor = end
+    if cursor < duration_s:
+        gaps.append({"start": round(cursor, 3), "end": round(duration_s, 3),
+                     "seconds": round(duration_s - cursor, 3)})
+    return {"duration_seconds": duration_s,
+            "audio_seconds": round(audio_seconds, 3),
+            "coverage_fraction": audio_seconds / duration_s,
+            "longest_gap_seconds": max((g["seconds"] for g in gaps), default=0.0),
+            "passage_count": len(placed),
+            "dropped_passages": max(0, input_count - len(placed)) if input_count is not None else 0,
+            "measurement": "WAV duration, including any silence inside each clip",
+            "passages": passages, "gaps": gaps}
 
 
 def build_track(clips, duration_s, out_path, sample_rate=SAMPLE_RATE, verbose=True):
@@ -210,7 +320,23 @@ def build_track(clips, duration_s, out_path, sample_rate=SAMPLE_RATE, verbose=Tr
     # is handing the times in: space_clips then reports its held time as
     # "silence added waiting for moments the script names", which is true of
     # the studio pipeline and misleading for a deliberate spread.
+    input_count = len(clips)
+    bounded = any(len(item) > 3 and item[3] is not None for item in clips)
     clips = space_clips(clips, duration_s, verbose=verbose)
+    if not clips:
+        raise ValueError("No narration audio fits inside the video; clips are preserved.")
+    report = timing_report(clips, duration_s, input_count)
+    report_path = Path(out_path).with_suffix(".timing.json")
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if verbose:
+        print("  (voice: %.1fs audio across %.1fs video, %.0f%% coverage; "
+              "longest gap %.1fs)" % (report["audio_seconds"], duration_s,
+              100 * report["coverage_fraction"], report["longest_gap_seconds"]))
+        if bounded and (report["coverage_fraction"] < 0.4
+                        or report["longest_gap_seconds"] > 30):
+            print("  WARNING: narration is sparse. Review narration.timing.json "
+                  "and the evidence before publishing; missing evidence may "
+                  "need visual review rather than filler speech.")
     inputs, chains, labels = [], [], []
     for i, (at, path) in enumerate(clips):
         inputs += ["-i", path]

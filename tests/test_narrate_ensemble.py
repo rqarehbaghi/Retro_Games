@@ -31,10 +31,10 @@ class EnsembleValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No extra outro'):
             validate({'segments': []}, self.evidence)
 
-    def test_minimum_length_requires_supported_content(self):
-        self.evidence['segments'][0]['min_words'] = 3
-        with self.assertRaisesRegex(ValueError, 'expected 3 to 4'):
-            validate({'segments': [{'slot': 's1', 'text': 'Okay.', 'evidence_ids': ['e1']}]}, self.evidence)
+    def test_shorter_grounded_passage_survives_editorial_length_target(self):
+        self.evidence['segments'][0].update(min_words=26, max_words=34)
+        script = {'segments': [{'slot': 's1', 'text': 'That leaves less room.', 'evidence_ids': ['e1']}]}
+        self.assertEqual(validate(script, self.evidence), script)
 
     def test_silence_is_explicit_and_limited_to_allowed_windows(self):
         silent = {'segments': [{'slot': 's1', 'text': '', 'evidence_ids': []}]}

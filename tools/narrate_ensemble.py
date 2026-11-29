@@ -145,6 +145,19 @@ def chunk_prompt(stage, evidence, previous, drafts):
     return prompt
 
 
+def read_passages(answer, chunk):
+    if answer.get('done_reason') == 'length':
+        raise ValueError('Truncated response; finish only the requested slots within their budgets')
+    text, _ = clean_script(answer.get('response') or '')
+    if not text:
+        # Some Ollama models put the complete schema result in this field.
+        # Accept only a whole JSON object, never free-form reasoning.
+        text = (answer.get('thinking') or '').strip()
+    if not text.startswith('{'):
+        raise ValueError('No structured narration object returned')
+    return validate(json.loads(text), chunk)
+
+
 def generate_stage(stage, model, evidence, drafts, capabilities, directory, save, resume=False):
     """Generate a whole film in resumable bounded requests, preserving slot order."""
     chunks = list(evidence_chunks(evidence))
@@ -159,6 +172,23 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
         if resume and path.exists():
             accepted.extend(validate(json.loads(path.read_text(encoding='utf-8')), chunk)['segments'])
             continue
+        if resume:
+            # A previous reader may have rejected an otherwise usable reply.
+            # Recheck the original request before spending another inference.
+            raw = directory / (name + '_attempt_0.json')
+            if raw.exists():
+                cached = json.loads(raw.read_text(encoding='utf-8'))
+                req = cached['request']
+                if req.get('model') == model and req.get('prompt') == prompt:
+                    try:
+                        recovered = read_passages(cached['response'], chunk)
+                    except (ValueError, TypeError, KeyError):
+                        pass
+                    else:
+                        save(name + '.json', recovered)
+                        accepted.extend(recovered['segments'])
+                        print('Recovered', name, flush=True)
+                        continue
         for attempt in range(2):
             options = {key: GENERATION[key] for key in ('seed', 'temperature', 'num_ctx', 'num_predict')}
             if attempt:
@@ -167,20 +197,17 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
                        'stream': False, 'keep_alive': '5m' if index + 1 < len(chunks) else 0,
                        'options': options}
             if 'thinking' in capabilities:
-                payload['think'] = True
+                payload['think'] = attempt == 0
             print('Generating', stage, model, 'chunk %d/%d' % (index + 1, len(chunks)),
                   'attempt', attempt + 1, flush=True)
             answer = request(HOST, '/api/generate', payload, timeout=1800)
             save(name + '_attempt_%d.json' % attempt, {'request': payload, 'response': answer})
             try:
-                if answer.get('done_reason') == 'length':
-                    raise ValueError('Truncated response; finish only the requested slots within their budgets')
-                text, _ = clean_script(answer.get('response', ''))
-                result = validate(json.loads(text), chunk)
+                result = read_passages(answer, chunk)
                 break
             except (ValueError, TypeError, KeyError) as exc:
                 if attempt:
-                    raise
+                    raise ValueError(f'{stage} {model} {name}: {exc}') from exc
                 prompt += '\nPREVIOUS OUTPUT (data to repair):\n' + answer.get('response', '') + '\nREPAIR REQUIRED: ' + str(exc) + '\nReturn the complete corrected JSON for these slots only. Preserve valid slots. An invitation belongs only in a supplied closing slot; never add an outro.'
         save(name + '.json', result)
         accepted.extend(result['segments'])

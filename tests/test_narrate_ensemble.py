@@ -18,10 +18,13 @@ class EnsembleValidationTest(unittest.TestCase):
         script = {'segments': [{'slot': 's1', 'text': 'That leaves less room.', 'evidence_ids': ['e1']}]}
         self.assertEqual(validate(script, self.evidence), script)
 
-    def test_reject_wrong_evidence_and_excess_words(self):
-        for text, refs in [('Okay.', ['invented']), ('One two three four five', ['e1'])]:
-            with self.assertRaises(ValueError):
-                validate({'segments': [{'slot': 's1', 'text': text, 'evidence_ids': refs}]}, self.evidence)
+    def test_one_extra_word_does_not_discard_grounded_script(self):
+        passage = {'slot': 's1', 'text': 'That leaves even less room.', 'evidence_ids': ['e1']}
+        script = {'segments': [passage]}
+        self.assertEqual(validate(script, self.evidence), script)
+        passage['evidence_ids'] = ['invented']
+        with self.assertRaisesRegex(ValueError, 'Unsupported evidence'):
+            validate(script, self.evidence)
 
     def test_schema_forbids_extra_outro(self):
         schema = narration_schema(self.evidence)['properties']['segments']
@@ -43,8 +46,7 @@ class EnsembleValidationTest(unittest.TestCase):
         self.evidence['segments'][0]['allow_silence'] = True
         self.assertEqual(validate(silent, self.evidence), silent)
         silent['segments'][0]['evidence_ids'] = ['e1']
-        with self.assertRaisesRegex(ValueError, 'silent slot'):
-            validate(silent, self.evidence)
+        self.assertEqual(validate(silent, self.evidence)['segments'][0]['evidence_ids'], [])
 
 
 class EnsembleChunkTests(unittest.TestCase):

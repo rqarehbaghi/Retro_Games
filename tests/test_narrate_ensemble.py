@@ -50,6 +50,19 @@ class EnsembleValidationTest(unittest.TestCase):
 
 
 class EnsembleChunkTests(unittest.TestCase):
+    def test_failed_batch_recovers_single_slots_without_resume(self):
+        evidence = dict(self.evidence, segments=self.evidence['segments'][:3])
+        def reply(payload):
+            slots = payload['format']['properties']['segments']['items']['properties']['slot']['enum']
+            if len(slots) > 1:
+                return {'response': 'invalid'}
+            slot = slots[0]
+            return {'response': json.dumps({'segments': [{'slot': slot, 'text': 'Okay.',
+                                                          'evidence_ids': ['e' + slot[1:]]}]})}
+        with tempfile.TemporaryDirectory() as directory, patch('narrate_ensemble.generate_response', side_effect=reply):
+            result = generate_stage('master', 'model', evidence, [], [], Path(directory), lambda *args: None)
+        self.assertEqual([x['slot'] for x in result['segments']], ['s0', 's1', 's2'])
+
     def setUp(self):
         self.evidence = {'game': 'AnyGame', 'segments': [
             {'id': 's%d' % index, 'max_words': 8, 'min_words': 2,

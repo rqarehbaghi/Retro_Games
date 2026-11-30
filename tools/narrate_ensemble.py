@@ -207,6 +207,7 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
                         accepted.extend(recovered['segments'])
                         print('Recovered', name, flush=True)
                         continue
+        result = None
         for attempt in range(2):
             options = {key: GENERATION[key] for key in ('seed', 'temperature', 'num_ctx', 'num_predict')}
             if attempt:
@@ -222,7 +223,7 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
                 answer = generate_response(payload)
             except (TimeoutError, ConnectionError) as exc:
                 if attempt:
-                    raise RuntimeError(f'{name}: Ollama stopped responding. Resume to retry this chunk.') from exc
+                    break
                 print(f'{name}: interrupted stream; retrying the unfinished chunk.', flush=True)
                 continue
             save(name + '_attempt_%d.json' % attempt, {'request': payload, 'response': answer})
@@ -231,8 +232,25 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
                 break
             except (ValueError, TypeError, KeyError) as exc:
                 if attempt:
-                    raise ValueError(f'{stage} {model} {name}: {exc}') from exc
+                    break
                 prompt += '\nPREVIOUS OUTPUT (data to repair):\n' + answer.get('response', '') + '\nREPAIR REQUIRED: ' + str(exc) + '\nReturn the complete corrected JSON for these slots only. Preserve valid slots. An invitation belongs only in a supplied closing slot; never add an outro.'
+        if result is None:
+            print(f'{name}: recovering one passage at a time.', flush=True)
+            passages = []
+            for i, slot in enumerate(chunk['segments']):
+                one = dict(chunk, segments=[slot])
+                slot_request = dict(payload, prompt=chunk_prompt(stage, one, accepted + passages, drafts),
+                                    format=narration_schema(one))
+                slot_file = name + '_slot_%02d.json' % i
+                if resume and (directory / slot_file).exists():
+                    part = validate(json.loads((directory / slot_file).read_text(encoding='utf-8')), one)
+                else:
+                    reply = generate_response(slot_request)
+                    save(name + '_slot_%02d_attempt.json' % i, {'request': slot_request, 'response': reply})
+                    part = read_passages(reply, one)
+                    save(slot_file, part)
+                passages.extend(part['segments'])
+            result = validate({'segments': passages}, chunk)
         save(name + '.json', result)
         accepted.extend(result['segments'])
     save(stage + '_prompt.json', {'model': model, 'chunks': prompts})

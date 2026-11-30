@@ -924,6 +924,7 @@ def main():
     parser.add_argument("--writer-host", default=cfg.get("writer_host", writer.DEFAULT_HOST), help="Where Ollama is listening. (default: %(default)s)")
     parser.add_argument("--list-writer-models", action="store_true", help="Show which Ollama models are installed, with notes on what suits a 24GB card, then exit")
     parser.add_argument("--no-voice", action="store_true", help="Force the spoken commentary off even when studio.json turns it on.")
+    parser.add_argument("--script-only", action="store_true", help="Write narration.txt as plain paragraphs for manual voiceover. Skip speech synthesis and narrated video exports.")
     parser.add_argument("--voice", action="store_true", help="Generate spoken commentary and duck game audio. OFF by default. Use --voice-model elevenlabs for explicitly authorized paid API speech.")
     parser.add_argument("--voice-model", default=cfg.get("voice_model", tts.DEFAULT_MODEL), help="Speech backend: chatterbox, chatterbox-turbo, or elevenlabs. (default: %(default)s)")
     parser.add_argument("--voice-id", default=None, help="ElevenLabs Voice ID; never put the API key here.")
@@ -1097,8 +1098,11 @@ def main():
     # pipeline, and leaving it on costs a model call and a synthesis pass on
     # every run for output that is not being used. --voice turns it on;
     # "voice": true in studio.json makes that the default again.
-    args.voice = (args.voice or cfg.get("voice", False)) and not args.no_voice
-    if args.voice and args.narration_writer == "ensemble":
+    if args.script_only and args.voice:
+        parser.error("Choose either --script-only or --voice")
+    args.voice = (args.voice or cfg.get("voice", False)) and not (args.no_voice or args.script_only)
+    write_script = args.voice or args.script_only
+    if write_script and args.narration_writer == "ensemble":
         if args.model:
             parser.error("The automatic ensemble path currently supports human-only play; omit --model")
         if args.short_seconds != 0:
@@ -1309,7 +1313,7 @@ def main():
     # and a bare "Writing with ..." read as if captions were being made.
     writing = [] if args.no_captions else ["captions"]
     writing.append("the title/description/tags")
-    if args.voice:
+    if write_script:
         writing.append("the commentary")
     print("Writing %s with %s (seed %d) ..." % (" + ".join(writing), in_use, seed))
 
@@ -1385,7 +1389,7 @@ def main():
     # Only asked for when it is going to be used -- this is one of the three
     # model calls a run makes, and writing a script nobody hears is waste.
     written_narr = []
-    if args.voice:
+    if write_script:
         if args.narration_writer == "ensemble":
             try:
                 written_narr = generate_ensemble_narration(args.game, effective_players, events, FPS,
@@ -1404,7 +1408,11 @@ def main():
         spoken is decided by how long the ones before it turned out to be, and
         that is only known after synthesis. Writing a made-up time here was
         what raised KeyError: 'at' once the anchor replaced it."""
-        with open(os.path.join(folder, "narration.txt"), "w") as handle:
+        with open(os.path.join(folder, "narration.txt"), "w", encoding="utf-8") as handle:
+            if args.script_only:
+                for item in written_narr:
+                    handle.write(item["text"].strip() + "\n\n")
+                return
             handle.write("# Commentary for %s%s, %s.\n"
                          % (pretty_game(args.game),
                             ", " + args.level if args.level else "",
@@ -1422,7 +1430,7 @@ def main():
                     anchor = item.get("anchor")
                     mark = ("(@ %s)" % stamp(int(anchor * FPS))) if anchor is not None else "       "
                     handle.write("%s %s\n" % (mark, item["text"]))
-    if args.voice:
+    if write_script:
         write_narration()
         if not written_narr:
             print("  WARNING: the model returned no commentary; "

@@ -78,7 +78,7 @@ class EnsembleChunkTests(unittest.TestCase):
 
     def test_generation_is_bounded_and_resume_keeps_completed_chunks(self):
         calls = []
-        def reply(host, endpoint, payload, timeout):
+        def reply(payload):
             calls.append(payload)
             slots = payload['format']['properties']['segments']['items']['properties']['slot']['enum']
             return {'response': json.dumps({'segments': [
@@ -88,7 +88,7 @@ class EnsembleChunkTests(unittest.TestCase):
             root = Path(directory)
             def save(name, value):
                 (root / name).write_text(json.dumps(value), encoding='utf-8')
-            with patch('narrate_ensemble.request', side_effect=reply):
+            with patch('narrate_ensemble.generate_response', side_effect=reply):
                 script = generate_stage('draft_a', 'test-model', self.evidence, [],
                                         ['thinking'], root, save)
                 resumed = generate_stage('draft_a', 'test-model', self.evidence, [],

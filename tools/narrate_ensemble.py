@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import time
+import urllib.request
 from compare_local_writers import request, clean_script
 
 HOST = 'http://127.0.0.1:11434'
@@ -158,6 +159,23 @@ def read_passages(answer, chunk):
     return validate(json.loads(text), chunk)
 
 
+def generate_response(payload):
+    """Read Ollama's NDJSON incrementally so active generation resets the socket timeout."""
+    req = urllib.request.Request(HOST + '/api/generate', data=json.dumps(payload).encode(),
+                                 headers={'Content-Type': 'application/json'})
+    pieces = {'response': [], 'thinking': []}
+    with urllib.request.urlopen(req, timeout=1800) as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event.get('error'):
+                raise RuntimeError(event['error'])
+            for key in pieces:
+                pieces[key].append(event.get(key) or '')
+            if event.get('done'):
+                return dict(event, **{key: ''.join(parts) for key, parts in pieces.items()})
+    raise ConnectionError('Ollama closed the stream before the completion marker')
+
+
 def generate_stage(stage, model, evidence, drafts, capabilities, directory, save, resume=False):
     """Generate a whole film in resumable bounded requests, preserving slot order."""
     chunks = list(evidence_chunks(evidence))
@@ -194,13 +212,19 @@ def generate_stage(stage, model, evidence, drafts, capabilities, directory, save
             if attempt:
                 options['num_predict'] = 4000
             payload = {'model': model, 'prompt': prompt, 'format': narration_schema(chunk),
-                       'stream': False, 'keep_alive': '5m' if index + 1 < len(chunks) else 0,
+                       'stream': True, 'keep_alive': '5m' if index + 1 < len(chunks) else 0,
                        'options': options}
             if 'thinking' in capabilities:
                 payload['think'] = attempt == 0
             print('Generating', stage, model, 'chunk %d/%d' % (index + 1, len(chunks)),
                   'attempt', attempt + 1, flush=True)
-            answer = request(HOST, '/api/generate', payload, timeout=1800)
+            try:
+                answer = generate_response(payload)
+            except (TimeoutError, ConnectionError) as exc:
+                if attempt:
+                    raise RuntimeError(f'{name}: Ollama stopped responding. Resume to retry this chunk.') from exc
+                print(f'{name}: interrupted stream; retrying the unfinished chunk.', flush=True)
+                continue
             save(name + '_attempt_%d.json' % attempt, {'request': payload, 'response': answer})
             try:
                 result = read_passages(answer, chunk)

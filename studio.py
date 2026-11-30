@@ -120,6 +120,7 @@ def pretty_game(game_id):
     for suffix in CONSOLE_SUFFIXES:
         name = re.sub(r"-" + re.escape(suffix) + r"$", "", name, flags=re.I)
     name = name.replace("-", " ")
+    name = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
     name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)      # SuperMario -> Super Mario
     name = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", name)      # Bros3 -> Bros 3
     return re.sub(r"\s+", " ", name).strip()
@@ -1507,14 +1508,16 @@ def main():
         with open(os.path.join(folder, "captions.txt"), "w") as handle:
             for at, text in lines:
                 handle.write("%s  %s\n" % (stamp(int(at * FPS)), text))
-    written_copy = writer.copy(**ctx, watermark=args.watermark, **ai) or {}
+    scene_notes = next((line.get('scene_notes') for line in written_narr if line.get('scene_notes')), [])
+    written_copy = writer.copy(**ctx, watermark=args.watermark, human_session=not args.model,
+                               scene_notes=scene_notes, **ai) or {}
     if not written_copy:
         print("  WARNING: no description came back -- paste.txt will be EMPTY.")
         print(f"           Retry just the writing: python studio.py --game {args.game} \\")
         print(f"             --from-mp4 {os.path.join(folder, os.path.basename(native))}")
         print( "           If ChatGPT was unavailable, retry after `codex login status`,")
         print( "           or use --writer ollama with a pulled local model.")
-    meta = build_metadata(args.game, effective_players, events, title, args.watermark,
+    meta = build_metadata(args.game, effective_players, events, written_copy.get("title") or title, args.watermark,
                           written_copy, level=args.level, duration_s=duration,
                           model=in_use)
     with open(os.path.join(folder, "metadata.json"), "w") as handle:
@@ -1695,7 +1698,11 @@ def generate_ensemble_narration(game, players, events, fps, duration, folder, tw
                     '--evidence', str(path), '--out-dir', str(out / 'writers')], check=True)
     script = json.loads((out / 'writers/master.json').read_text())
     manifest = json.loads((out / 'writers/manifest.json').read_text())
-    return ensemble_narration_lines(script, evidence, manifest)
+    lines = ensemble_narration_lines(script, evidence, manifest)
+    if lines:
+        lines[0]['scene_notes'] = [o['text'] for s in evidence['segments']
+                                  for o in s['observations'] if o.get('source') == 'vision']
+    return lines
 
 
 if __name__ == "__main__":

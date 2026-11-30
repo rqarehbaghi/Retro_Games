@@ -23,7 +23,7 @@ an environment API key and explicit `--elevenlabs-allow-paid`. With
 `--overlay-videos`, its narrated exports caption the spoken text and preserve
 the two clean exports. Tests use mocked service responses; live paid synthesis
 has not been verified. The automatic ensemble consumes replay integration data
-and events, not automatic visual analysis.
+and events alongside automatically sampled local visual observations.
 
 ```bash
 python studio.py --game SuperMarioBros3-Nes-v0

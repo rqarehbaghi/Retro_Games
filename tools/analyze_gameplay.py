@@ -63,6 +63,7 @@ def main():
     p.add_argument('--seconds', type=float, default=60, help='Bounded analysis duration')
     p.add_argument('--window-seconds', type=float, default=5)
     p.add_argument('--resume', action='store_true')
+    p.add_argument('--window-cache', type=Path, help='Reuse matching frame analyses across Studio exports')
     args = p.parse_args()
     if any(not math.isfinite(x) for x in (args.start, args.seconds, args.window_seconds)) or args.start < 0 or min(args.seconds, args.window_seconds) <= 0:
         p.error('Times must be finite, with positive durations and nonnegative start')
@@ -88,6 +89,11 @@ def main():
                 'model_digest': model_digest, 'game': args.game, 'player_context': args.player_context,
                 'start': args.start, 'seconds': args.seconds, 'window_seconds': args.window_seconds,
                 'source_duration': duration, 'warning': 'Sparse visual observations, not verified game events. Confidence is model-reported. Unobserved action may occur between samples.'}
+    output = args.out_dir
+    if args.window_cache:
+        key = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        args.out_dir = args.window_cache / key
+        args.resume = (args.out_dir / 'manifest.json').is_file()
     if args.resume:
         if json.loads((args.out_dir / 'manifest.json').read_text()) != manifest:
             p.error('Resume source, model or settings changed')
@@ -109,8 +115,8 @@ def main():
                 frames = []
                 for frame_index, second in enumerate(times):
                     frame = args.out_dir / ('window_%04d_frame_%d.png' % (index, frame_index))
-                    subprocess.run(['ffmpeg', '-nostdin', '-y', '-v', 'error', '-i', str(args.video),
-                                    '-ss', str(second), '-frames:v', '1', '-vf',
+                    subprocess.run(['ffmpeg', '-nostdin', '-y', '-v', 'error', '-ss', str(second),
+                                    '-i', str(args.video), '-frames:v', '1', '-vf',
                                     'scale=640:640:force_original_aspect_ratio=decrease:flags=neighbor',
                                     str(frame)], check=True)
                     images.append(base64.b64encode(frame.read_bytes()).decode())
@@ -148,7 +154,11 @@ def main():
             api('/api/generate', {'model': args.model, 'keep_alive': 0})
         except Exception:
             pass
-    print('Visual evidence:', args.out_dir / 'evidence.json', flush=True)
+    if args.window_cache:
+        output.mkdir(parents=True, exist_ok=True)
+        save(output / 'evidence.json', {'manifest': manifest, 'complete': True,
+             'frame_directory': str(args.out_dir.resolve()), 'windows': all_windows})
+    print('Visual evidence:', output / 'evidence.json', flush=True)
 
 
 if __name__ == '__main__':

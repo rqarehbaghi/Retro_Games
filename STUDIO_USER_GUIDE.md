@@ -110,10 +110,13 @@ through `tools/extract_replay_evidence.py` and combines them with the studio eve
 scan. It does not invent RAM mappings. Variable suffixes are not assumed to mean
 separate players, and raw scores are not assumed to equal HUD scores.
 
-`tools/analyze_gameplay.py` separately samples timestamped images using local vision
-models. It saves frames, prompts, observations and uncertainty for review. **That
-visual stage is not automatically fused into studio narration.** The first TMNT
-test exposed high-confidence mistakes; using those as facts would produce bad scripts.
+Studio automatically runs the local visual analyzer on the full source video before
+ensemble writing, including with `--script-only`. It samples three frames per five
+seconds and caches completed windows under the episode's `visual_cache/` folder.
+All three writers receive selected scene observations alongside replay events.
+The terminal reports how many observations were attached. If vision is unavailable,
+Studio reports the failure and continues with replay evidence. Even high-confidence
+descriptions can be mistaken; check the frames when reviewing your script.
 See [VIDEO_ANALYSIS.md](VIDEO_ANALYSIS.md).
 
 For reviewed evidence and explicit time slots, use `tools/narrate_ensemble.py`, then

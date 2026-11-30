@@ -1395,7 +1395,7 @@ def main():
         if args.narration_writer == "ensemble":
             try:
                 written_narr = generate_ensemble_narration(args.game, effective_players, events, FPS,
-                    duration, folder, two_human=args.two_human, replay=bk2_path)
+                    duration, folder, two_human=args.two_human, replay=bk2_path, video=native)
             except Exception as exc:
                 print("WARNING: ensemble narration failed; clean videos preserved: %s" % exc)
         else:
@@ -1642,7 +1642,30 @@ def ensemble_narration_lines(script, evidence, manifest):
     return lines
 
 
-def generate_ensemble_narration(game, players, events, fps, duration, folder, two_human=False, replay=None):
+def attach_visual_observations(evidence, visual):
+    from bisect import bisect_left
+    slots = evidence['segments']
+    starts = [s['start'] for s in slots]
+    seen = set()
+    for wi, window in enumerate(visual['windows']):
+        for oi, obs in enumerate(window['observations']):
+            if obs['confidence'] != 'high':
+                continue
+            at = max(obs['sample_times_seconds'])
+            index = bisect_left(starts, at)
+            text = obs['description'].strip()
+            if index == len(slots) or not text or len(text) > 350:
+                continue
+            slot = slots[index]
+            if (index, text.casefold()) in seen or sum(o.get('source') == 'vision' for o in slot['observations']) >= 5:
+                continue
+            seen.add((index, text.casefold()))
+            slot['observations'].append(dict(id=f'v{wi}_{oi}', text=text, source='vision', seconds=at))
+    evidence['constraints'].append('Use relevant visual observations for scene, setting and character positions. '
+        'They are model estimates from sparse frames. Omit uncertain identities, HUD counts, intent, and inferred outcomes.')
+
+
+def generate_ensemble_narration(game, players, events, fps, duration, folder, two_human=False, replay=None, video=None):
     root = Path(__file__).resolve().parent
     out = Path(folder) / ('ensemble_' + str(time.time_ns()))
     out.mkdir()
@@ -1652,6 +1675,20 @@ def generate_ensemble_narration(game, players, events, fps, duration, folder, tw
                         '--replay', str(replay), '--out', str(out / 'integration.json')], check=True)
         integration = json.loads((out / 'integration.json').read_text())
     evidence = make_ensemble_evidence(game, players, events, fps, duration, two_human, integration)
+    if video:
+        visual_dir = out / 'visual'
+        print('Analyzing the gameplay locally for narration ...', flush=True)
+        try:
+            subprocess.run([sys.executable, str(root / 'tools/analyze_gameplay.py'),
+                '--video', str(video), '--game', game, '--player-context', evidence['players'] + '; narrator is player 1',
+                '--seconds', str(duration), '--out-dir', str(visual_dir),
+                '--window-cache', str(Path(folder) / 'visual_cache')], check=True)
+            visual = json.loads((visual_dir / 'evidence.json').read_text(encoding='utf-8'))
+            attach_visual_observations(evidence, visual)
+            count = sum(o.get('source') == 'vision' for s in evidence['segments'] for o in s['observations'])
+            print(f'Attached {count} visual observations to the narration timeline.', flush=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f'WARNING: visual analysis unavailable ({exc}); using replay evidence for the script.', flush=True)
     path = out / 'evidence.json'
     path.write_text(json.dumps(evidence, indent=2), encoding='utf-8')
     subprocess.run([sys.executable, str(root / 'tools/narrate_ensemble.py'),

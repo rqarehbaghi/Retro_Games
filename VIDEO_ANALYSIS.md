@@ -21,7 +21,7 @@ TMNT first live test: replay extraction covered 9,417 frames (156.689 seconds),
 100 where the integration score was 10. Model-reported high confidence also
 accompanied unsupported HUD/action claims. These are unverified observations,
 not production-ready narration evidence. Numeric reconciliation and broader
-visual validation are still required; there is no automatic fusion stage yet.
+visual validation are still important when reviewing a script.
 
 Dependencies: existing FFmpeg/ffprobe, Ollama and an installed vision model.
 No Python packages, paid service, or training environment changes are required.
@@ -37,7 +37,8 @@ python tools/analyze_gameplay.py \
   --out-dir progression_out/visual_review_01
 ```
 
-This is an evidence tool, not yet automatic studio narration integration.
+Studio invokes this tool automatically for ensemble narration, including script-only
+exports. The standalone command is useful for checking selected windows.
 It samples three chronological frames per five-second window. `--seconds`
 sets the analyzed duration; `--start` selects a source offset. Use
 `--window-seconds 2` for denser sampling of fast action, at greater inference cost.

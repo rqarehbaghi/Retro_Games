@@ -1,6 +1,7 @@
 """Two independent local drafts followed by a third local model's master script."""
 import argparse
 import json
+import re
 from pathlib import Path
 import time
 import urllib.request
@@ -29,11 +30,9 @@ interesting, instead of reading the HUD aloud. Keep useful company throughout th
 game, with short breaths for its sound, rather than isolated captions a minute apart.
 Humor should come from this run, not a pile of unrelated punchlines or memes.
 
-Examples of STYLE, not facts or reusable lines:
-- When a racer loses a lead: 'Well, that was a lovely three seconds at the front.'
-- When a puzzle move backfires: 'Beautiful plan. Tiny problem: I have to live with it.'
-- When danger builds: 'I'm going to need this next bit to be very understanding.'
-Do not copy these, import their game mechanics, or use jokes in every passage.
+Build each remark around what changes for the player. When the evidence supports it,
+explain what makes the next decision awkward or interesting. A score tick on its own
+tells you nothing about what I did. Never build commentary around counting points.
 
 GROUNDING: facts must match the supplied evidence and its stated limitations; personality need not
 come from telemetry. Invent phrasing and playful reactions, NEVER gameplay events,
@@ -82,6 +81,10 @@ def validate(script, evidence):
             raise ValueError('Incorrect time-slot order')
         if not isinstance(actual.get('text'), str):
             raise ValueError('Missing spoken text')
+        if expected.get('purpose') in ('opening', 'gameplay') and re.search(
+                r'\b(?:catch you|see you) (?:in |on )?(?:the )?next (?:one|video)|'
+                r'\bthanks for (?:hanging out|watching)|\bstay tuned', actual['text'], re.I):
+            raise ValueError('Premature sign-off in %s. Continue the episode here.' % expected['id'])
         count = len(actual['text'].split())
         if count == 0 and expected.get('allow_silence'):
             # Silence makes no claim. Discard incidental citations when
@@ -136,6 +139,8 @@ def chunk_prompt(stage, evidence, previous, drafts):
     slots = {slot['id'] for slot in evidence['segments']}
     role = ROLES[stage] + '\nUse exactly these slots in order: ' + ', '.join(
         slot['id'] for slot in evidence['segments'])
+    if all(s.get('purpose') in ('opening', 'gameplay') for s in evidence['segments']):
+        role += '\nGameplay continues after this batch. No farewell or next-video invitation anywhere in this response.'
     prompt = RULES + '\nROLE: ' + role + '\nORIGINAL EVIDENCE:\n' + json.dumps(evidence)
     if previous:
         prompt += '\nPREVIOUS ACCEPTED PASSAGES (continuity only, not factual authority):\n' + json.dumps(previous[-2:])

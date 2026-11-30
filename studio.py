@@ -488,6 +488,8 @@ def read_events(bk2_path, game):
             was = prev.get(key)
             if was is None or now is None or now == was:
                 continue
+            if key == "lives" and (min(was, now) < 0 or abs(now - was) != 1):
+                continue  # Initialization, sentinels and bulk changes are ambiguous.
             if key == "lives" and now < was:
                 events.append((frame, "death", f"lost a life ({was} -> {now})"))
             elif key == "lives" and now > was:
@@ -1562,12 +1564,14 @@ def make_ensemble_evidence(game, players, events, fps, duration, two_human=False
     import math
     if duration < 15:
         raise ValueError('Ensemble narration requires at least 15 seconds of footage.')
-    known = [(float(frame) / fps, str(kind), str(detail)) for frame, kind, detail in events]
+    known = [(float(frame) / fps, str(kind), str(detail)) for frame, kind, detail in events
+             if kind != 'score']
     if integration:
         for event in integration.get('events', []):
-            changes = {name: value for name, value in event['changes'].items() if value['before'] is not None}
+            changes = [name for name, value in event['changes'].items()
+                       if value['before'] is not None and 'score' not in name.lower()]
             if changes:
-                known.append((event['seconds'], 'raw_integration_change', json.dumps(changes)))
+                known.append((event['seconds'], 'raw_integration_change', 'Unverified counter changed'))
     known.sort()
     # Plan across the whole film, independently of event frequency. Event-driven
     # anchors previously left minute-long gaps even in six-minute recordings.

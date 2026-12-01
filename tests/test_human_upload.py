@@ -6,7 +6,7 @@ import writer
 class HumanUploadTests(unittest.TestCase):
     def test_retry_checks_first_person_length_and_removes_unrelated_tags(self):
         valid = dict(title='My beach run | TMNT III', description='I play the beach episode. ' * 110,
-                     tiktok='I picked Leo.', instagram='My turn on the boardwalk.', tags=['nintendogs'])
+                     tiktok='I picked Leo.', instagram='My turn on the boardwalk.', twitch='My full run.', tags=['nintendogs'])
         invalid = dict(valid, description='A human player beat a bot.')
         with patch.object(writer, 'write', side_effect=[invalid, valid]) as generate:
             result = writer.copy('TMNT III', '', 357, 1, [(2, 'death', 'NEGATIVE_LIVES')],

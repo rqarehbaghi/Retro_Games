@@ -598,6 +598,7 @@ def build_metadata(game, players, events, title, watermark, written,
         "captions": {
             "tiktok": written.get("tiktok", ""),
             "instagram": written.get("instagram", ""),
+            "twitch": written.get("twitch", ""),
         },
     }
 
@@ -650,7 +651,7 @@ def paste_block(meta):
     rule = lambda label: ("-- " + label + " ").ljust(70, "-")
     out = [
         bar,
-        "YOUTUBE  --  studio.youtube.com, upload the 16x9 video (_16x9.mp4, or _16x9_clean.mp4 without --overlay-videos)",
+        "YOUTUBE  --  studio.youtube.com, upload the 16x9 video (_16x9_clean.mp4)",
         bar,
         "\n" + rule("Title"),
         title,
@@ -661,16 +662,19 @@ def paste_block(meta):
         "\n" + rule("Visibility"),
         "Private, or Schedule -- then review it and make it public.",
         "\n" + bar,
-        "TIKTOK  --  tiktok.com/upload, upload the 9x16 video (_9x16.mp4, or _9x16_clean.mp4 without --overlay-videos)",
+        "TIKTOK  --  tiktok.com/upload, upload the 9x16 video (_9x16_clean.mp4)",
         bar,
         "\n" + rule("Caption (%d chars)" % len(tt)),
         tt,
         "\n" + bar,
-        "INSTAGRAM  --  Reels, upload the 9x16 video (_9x16.mp4, or _9x16_clean.mp4 without --overlay-videos)",
+        "INSTAGRAM  --  Reels, upload the 9x16 video (_9x16_clean.mp4)",
         bar,
         "\n" + rule("Caption (%d chars)" % len(ig)),
         ig,
     ]
+    out += ["\n" + bar, "TWITCH  --  Video Producer | landscape upload", bar,
+            "\n" + rule("Title"), title, "\n" + rule("Description"), captions.get("twitch") or ig,
+            "\n" + rule("Game category"), pretty_game(meta.get("game", "")), "\n" + rule("Tags"), yt_tags]
     if warn:
         out += ["\n" + bar, "LENGTH WARNINGS", bar, warn.rstrip()]
     return "\n".join(out) + "\n"
@@ -947,6 +951,11 @@ def main():
     parser.add_argument("--paste-block", metavar="DIR", default=None, help="Print the copy-paste block for an already staged folder (or a metadata.json) and exit. A normal run also writes it to paste.txt.")
     parser.add_argument("--print-upload-plan", action="store_true", help="Explain what can and cannot be automated per platform, then exit")
     args = parser.parse_args()
+    clean_only = cfg.get("clean_exports_only", False) and not args.narrate_folder
+    if clean_only:
+        args.overlay_videos = args.voice = args.script_only = False
+        args.no_captions = args.no_voice = True
+        args.short_seconds = 0
     if args.state and (args.fresh or args.boot_screen):
         parser.error("Use --state OR --fresh/--boot-screen, not both")
     try:
@@ -1486,7 +1495,7 @@ def main():
             print(f"  WARNING: voice failed ({exc.__class__.__name__}: {exc})")
             print( "           the videos and narration.txt are unaffected.")
 
-    if cfg.get("branding", {}).get("enabled"):
+    if not clean_only and cfg.get("branding", {}).get("enabled"):
         from overlays import brand_video
         branded = []
         for aspect, source in zip(("16x9", "9x16"), (wide, tall)):
@@ -1509,6 +1518,11 @@ def main():
             for at, text in lines:
                 handle.write("%s  %s\n" % (stamp(int(at * FPS)), text))
     scene_notes = next((line.get('scene_notes') for line in written_narr if line.get('scene_notes')), [])
+    if clean_only and not args.model:
+        visual = analyze_episode_visuals(native, folder, Path(folder) / 'upload_visual', args.game,
+                                         'Two humans' if args.two_human else 'One human', duration)
+        scene_notes = [o['description'] for w in visual.get('windows', []) for o in w['observations']
+                       if o['confidence'] == 'high']
     written_copy = writer.copy(**ctx, watermark=args.watermark, human_session=not args.model,
                                scene_notes=scene_notes, **ai) or {}
     if not written_copy:
@@ -1668,6 +1682,19 @@ def attach_visual_observations(evidence, visual):
         'They are model estimates from sparse frames. Omit uncertain identities, HUD counts, intent, and inferred outcomes.')
 
 
+def analyze_episode_visuals(video, folder, visual_dir, game, players, duration):
+    print('Analyzing the gameplay locally for episode copy ...', flush=True)
+    try:
+        subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'tools/analyze_gameplay.py'),
+            '--video', str(video), '--game', game, '--player-context', players + '; narrator is player 1',
+            '--seconds', str(duration), '--out-dir', str(visual_dir),
+            '--window-cache', str(Path(folder) / 'visual_cache')], check=True)
+        return json.loads((visual_dir / 'evidence.json').read_text(encoding='utf-8'))
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'WARNING: visual analysis unavailable ({exc}); continuing with available evidence.')
+        return {}
+
+
 def generate_ensemble_narration(game, players, events, fps, duration, folder, two_human=False, replay=None, video=None):
     root = Path(__file__).resolve().parent
     out = Path(folder) / ('ensemble_' + str(time.time_ns()))
@@ -1679,19 +1706,9 @@ def generate_ensemble_narration(game, players, events, fps, duration, folder, tw
         integration = json.loads((out / 'integration.json').read_text())
     evidence = make_ensemble_evidence(game, players, events, fps, duration, two_human, integration)
     if video:
-        visual_dir = out / 'visual'
-        print('Analyzing the gameplay locally for narration ...', flush=True)
-        try:
-            subprocess.run([sys.executable, str(root / 'tools/analyze_gameplay.py'),
-                '--video', str(video), '--game', game, '--player-context', evidence['players'] + '; narrator is player 1',
-                '--seconds', str(duration), '--out-dir', str(visual_dir),
-                '--window-cache', str(Path(folder) / 'visual_cache')], check=True)
-            visual = json.loads((visual_dir / 'evidence.json').read_text(encoding='utf-8'))
+        visual = analyze_episode_visuals(video, folder, out / 'visual', game, evidence['players'], duration)
+        if visual:
             attach_visual_observations(evidence, visual)
-            count = sum(o.get('source') == 'vision' for s in evidence['segments'] for o in s['observations'])
-            print(f'Attached {count} visual observations to the narration timeline.', flush=True)
-        except (OSError, subprocess.CalledProcessError) as exc:
-            print(f'WARNING: visual analysis unavailable ({exc}); using replay evidence for the script.', flush=True)
     path = out / 'evidence.json'
     path.write_text(json.dumps(evidence, indent=2), encoding='utf-8')
     subprocess.run([sys.executable, str(root / 'tools/narrate_ensemble.py'),

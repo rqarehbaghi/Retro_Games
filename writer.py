@@ -829,10 +829,12 @@ def copy(game, level, duration_s, players, events, fps, watermark="",
         prompt += ("\nAlso return twitch: a short first-person episode summary for Twitch VOD viewers. Also return title: a natural YouTube episode title under 101 characters. "
                    "Include the game name or recognizable short name. Lead with a real situation if known. "
                    "Use the supplied game only for tags and hashtags. No invented arcade/platform claims.")
+    accepted = {}
     for attempt in range(3 if human_session else 1):
         data = write(prompt, schema, **kw)
         if not human_session or not data:
             break
+        data.update(accepted)
         errors = []
         desc = str(data.get('description', '')).strip()
         if not 2500 <= len(desc) <= 5000:
@@ -845,6 +847,8 @@ def copy(game, level, duration_s, players, events, fps, watermark="",
                 errors.append(f"remove machine or spectator commentary in {field}")
             if field != 'title' and not re.search(r'\b(?:I|my|me|we|our|us)\b', value, re.I):
                 errors.append(f"speak as the person playing in {field}")
+            if value.strip() and not any(field in issue for issue in errors):
+                accepted[field] = value
         if not errors:
             break
         print('Upload copy needs revision: ' + '; '.join(errors))

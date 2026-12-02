@@ -1517,14 +1517,7 @@ def main():
         with open(os.path.join(folder, "captions.txt"), "w") as handle:
             for at, text in lines:
                 handle.write("%s  %s\n" % (stamp(int(at * FPS)), text))
-    scene_notes = next((line.get('scene_notes') for line in written_narr if line.get('scene_notes')), [])
-    if clean_only and not args.model:
-        visual = analyze_episode_visuals(native, folder, Path(folder) / 'upload_visual', args.game,
-                                         'Two humans' if args.two_human else 'One human', duration)
-        scene_notes = [o['description'] for w in visual.get('windows', []) for o in w['observations']
-                       if o['confidence'] == 'high']
-    written_copy = writer.copy(**ctx, watermark=args.watermark, human_session=not args.model,
-                               scene_notes=scene_notes, **ai) or {}
+    written_copy = writer.copy(**ctx, watermark=args.watermark, human_session=not args.model, **ai) or {}
     if not written_copy:
         print("  WARNING: no description came back -- paste.txt will be EMPTY.")
         print(f"           Retry just the writing: python studio.py --game {args.game} \\")

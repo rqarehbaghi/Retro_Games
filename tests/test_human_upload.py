@@ -13,7 +13,9 @@ class HumanUploadTests(unittest.TestCase):
                                  60, human_session=True, scene_notes=['A beach'])
         self.assertEqual(generate.call_count, 2)
         prompt = generate.call_args.args[0]
-        self.assertIn('A beach', prompt)
+        self.assertNotIn('A beach', prompt)
+        self.assertIn('retro fans', prompt)
+        self.assertIn('Twitch', prompt)
         self.assertNotIn('NEGATIVE_LIVES', prompt)
         self.assertNotIn('nintendogs', result['tags'])
         self.assertIn('TMNT III', result['title'])
